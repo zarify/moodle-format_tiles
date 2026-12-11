@@ -34,6 +34,7 @@ defined('MOODLE_INTERNAL') || die();
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 #[\PHPUnit\Framework\Attributes\CoversClass(\format_tiles\local\dynamic_styles::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\format_tiles\hooks\output\standard_head_html_prepend::class)]
 final class format_tiles_dynamic_styles_test extends \advanced_testcase {
     /**
      * The custom CSS admin setting is rendered inside a style element, so it must not be able
@@ -77,5 +78,89 @@ final class format_tiles_dynamic_styles_test extends \advanced_testcase {
         $this->assertStringContainsString('[data-bs-theme="dark"]', $css);
         $this->assertStringContainsString('--format-tiles-high-contrast-black: #f8f9fa', $css);
         $this->assertMatchesRegularExpression('/--format-tiles-colour: rgb\(/', $css);
+    }
+
+    /**
+     * Dynamic CSS rendering must work directly via get_tiles_dynamic_css() using the namespaced Mustache engine.
+     */
+    public function test_get_tiles_dynamic_css_renders_course_styles(): void {
+        global $PAGE;
+        $this->resetAfterTest();
+
+        set_config('followthemecolour', 0, 'format_tiles');
+        set_config('customcss', '.custom-rule { opacity: 1; }</style><script>alert(1)</script>', 'format_tiles');
+
+        $course = $this->getDataGenerator()->create_course(
+            ['format' => 'tiles', 'basecolour' => '#009681'],
+            ['createsections' => true]
+        );
+        $PAGE = new \moodle_page();
+        $PAGE->set_course($course);
+
+        $css = \format_tiles\local\dynamic_styles::get_tiles_dynamic_css();
+
+        $this->assertStringContainsString('--format-tiles-colour-elems: 0,150,129;', $css);
+        $this->assertStringContainsString('--format-tiles-colour: rgb(0,150,129);', $css);
+        $this->assertStringContainsString('[data-bs-theme="dark"]', $css);
+        $this->assertStringContainsString('.custom-rule { opacity: 1; }', $css);
+        $this->assertFalse(stripos($css, '</style'));
+        $this->assertFalse(stripos($css, '</script'));
+    }
+
+    /**
+     * The standard_head_html_prepend hook must inject the dynamic style tag on a tiles course page.
+     */
+    public function test_standard_head_html_prepend_injects_dynamic_css(): void {
+        global $PAGE;
+        $this->resetAfterTest();
+
+        set_config('followthemecolour', 0, 'format_tiles');
+
+        $course = $this->getDataGenerator()->create_course(
+            ['format' => 'tiles', 'basecolour' => '#009681'],
+            ['createsections' => true]
+        );
+        $PAGE = new \moodle_page();
+        $PAGE->set_course($course);
+        $PAGE->set_url('/course/view.php', ['id' => $course->id]);
+
+        $hook = new \core\hook\output\before_standard_head_html_generation($PAGE->get_renderer('core'));
+        \format_tiles\hooks\output\standard_head_html_prepend::callback($hook);
+
+        $output = $hook->get_output();
+        $this->assertStringContainsString('<style id="format-tiles-dynamic-css">', $output);
+        $this->assertStringContainsString('--format-tiles-colour: rgb(0,150,129);', $output);
+    }
+
+    /**
+     * Dynamic styles must not depend on legacy Mustache v2 class aliases (e.g. Mustache_Engine).
+     *
+     * Moodle 5.2+ bundles Mustache 3 under the Mustache\ namespace and core_component does not load
+     * mustache/src/compat.php, so legacy Mustache_* aliases fail on production installs without Composer's vendor/.
+     */
+    public function test_dynamic_styles_does_not_use_legacy_mustache_class_aliases(): void {
+        $this->assertTrue(class_exists(\Mustache\Engine::class));
+
+        $reflection = new \ReflectionClass(\format_tiles\local\dynamic_styles::class);
+        $tokens = token_get_all(file_get_contents($reflection->getFileName()));
+        $legacyreferences = [];
+
+        foreach ($tokens as $token) {
+            if (!is_array($token)) {
+                continue;
+            }
+            if (in_array($token[0], [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true)) {
+                if (preg_match('/(?:^|\\\\)Mustache_/', $token[1])) {
+                    $legacyreferences[] = $token[1] . ' (line ' . $token[2] . ')';
+                }
+            }
+        }
+
+        $this->assertSame(
+            [],
+            $legacyreferences,
+            'dynamic_styles.php must use namespaced \\Mustache\\* classes instead of legacy aliases: '
+                . implode(', ', $legacyreferences)
+        );
     }
 }

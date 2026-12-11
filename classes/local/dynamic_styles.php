@@ -70,7 +70,7 @@ class dynamic_styles {
         // Called once per request (from the standard_head_html_prepend hook), so building the data and rendering
         // the template is cheaper than a cache round trip: measured 139 us uncached vs 153 us with a content
         // addressed cache, because the data build (which a cache still needs, to compute its key) dominates.
-        return (new \Mustache_Engine())->render(self::get_template_source(), self::data_for_template($courseid));
+        return (new \Mustache\Engine())->render(self::get_template_source(), self::data_for_template($courseid));
     }
 
     /**
